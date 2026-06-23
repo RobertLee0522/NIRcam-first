@@ -11,6 +11,7 @@ from PyUICBasicDemo import Ui_MainWindow
 from detect import load_model
 from tcp_server import start_tcp_server, get_tcp_server, stop_tcp_server
 import sys
+import time
 import numpy as np
 import cv2
 from CamOperation_class import set_ai_model, set_ai_parameters_func
@@ -145,15 +146,68 @@ if __name__ == "__main__":
         ui.ComboDevices.setCurrentIndex(0)
 
     def load_ai_model():
-        global ai_model
+        global ai_model, isGrabbing, obj_cam_operation, isOpen
+        import gc
+        import torch
+
         weight_path, _ = QFileDialog.getOpenFileName(mainWindow, "選擇 YOLO 權重檔", "", "PyTorch Weights (*.pt)")
-        if weight_path:
+        if not weight_path:
+            return
+
+        # 步驟 1: 停止採集（如果正在採集）
+        if isGrabbing:
+            try:
+                QMessageBox.information(mainWindow, "載入模型",
+                    "檢測到正在採集。將自動停止採集以載入新模型...\n\n載入完成後請重新打開設備。")
+                stop_grabbing()
+                time.sleep(0.5)  # 給採集執行緒時間停止
+            except Exception as e:
+                print(f"[警告] 停止採集失敗: {e}")
+
+        # 步驟 2: 關閉設備（如果已打開）
+        if isOpen:
+            try:
+                close_device()
+                time.sleep(0.5)  # 給設備時間關閉
+            except Exception as e:
+                print(f"[警告] 關閉設備失敗: {e}")
+
+        # 步驟 3: 釋放舊模型的資源
+        try:
+            old_model = ai_model
+            if old_model is not None:
+                del old_model
+                ai_model = None
+
+            # 清理 GPU 記憶體（如果有 CUDA）
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                print("[模型載入] 已清空 GPU 記憶體")
+
+            # 強制垃圾回收
+            gc.collect()
+            print("[模型載入] 已釋放舊模型資源")
+        except Exception as e:
+            print(f"[警告] 釋放舊模型資源失敗: {e}")
+
+        # 步驟 4: 載入新模型
+        try:
             ai_model = load_model(weight_path)
             if ai_model:
                 set_ai_model(ai_model)
-                QMessageBox.information(mainWindow, "AI 模型", "模型載入成功！")
+                QMessageBox.information(mainWindow, "模型載入成功",
+                    f"✓ 新模型已成功載入！\n\n請點擊「查找設備」→「打開設備」→「開始採集」\n以恢復相機功能。")
+                print("[模型載入] 新模型載入成功")
             else:
-                QMessageBox.warning(mainWindow, "AI 模型", "模型載入失敗！")
+                QMessageBox.warning(mainWindow, "模型載入失敗",
+                    f"✗ 無法載入模型檔案：\n{weight_path}")
+                print(f"[模型載入] 失敗: {weight_path}")
+        except Exception as e:
+            QMessageBox.critical(mainWindow, "模型載入錯誤",
+                f"✗ 載入模型時出現異常：\n{str(e)}")
+            print(f"[模型載入] 異常: {e}")
+            import traceback
+            traceback.print_exc()
 
     def update_ai_parameters():
         """更新AI檢測參數"""
