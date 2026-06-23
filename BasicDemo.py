@@ -11,6 +11,7 @@ from PyUICBasicDemo import Ui_MainWindow
 from detect import load_model
 from tcp_server import start_tcp_server, get_tcp_server, stop_tcp_server
 import sys
+import time
 import numpy as np
 import cv2
 from CamOperation_class import set_ai_model, set_ai_parameters_func
@@ -145,15 +146,68 @@ if __name__ == "__main__":
         ui.ComboDevices.setCurrentIndex(0)
 
     def load_ai_model():
-        global ai_model
+        global ai_model, isGrabbing, obj_cam_operation, isOpen
+        import gc
+        import torch
+
         weight_path, _ = QFileDialog.getOpenFileName(mainWindow, "選擇 YOLO 權重檔", "", "PyTorch Weights (*.pt)")
-        if weight_path:
+        if not weight_path:
+            return
+
+        # 步驟 1: 停止採集（如果正在採集）
+        if isGrabbing:
+            try:
+                QMessageBox.information(mainWindow, "載入模型",
+                    "檢測到正在採集。將自動停止採集以載入新模型...\n\n載入完成後請重新打開設備。")
+                stop_grabbing()
+                time.sleep(0.5)  # 給採集執行緒時間停止
+            except Exception as e:
+                print(f"[警告] 停止採集失敗: {e}")
+
+        # 步驟 2: 關閉設備（如果已打開）
+        if isOpen:
+            try:
+                close_device()
+                time.sleep(0.5)  # 給設備時間關閉
+            except Exception as e:
+                print(f"[警告] 關閉設備失敗: {e}")
+
+        # 步驟 3: 釋放舊模型的資源
+        try:
+            old_model = ai_model
+            if old_model is not None:
+                del old_model
+                ai_model = None
+
+            # 清理 GPU 記憶體（如果有 CUDA）
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                print("[模型載入] 已清空 GPU 記憶體")
+
+            # 強制垃圾回收
+            gc.collect()
+            print("[模型載入] 已釋放舊模型資源")
+        except Exception as e:
+            print(f"[警告] 釋放舊模型資源失敗: {e}")
+
+        # 步驟 4: 載入新模型
+        try:
             ai_model = load_model(weight_path)
             if ai_model:
                 set_ai_model(ai_model)
-                QMessageBox.information(mainWindow, "AI 模型", "模型載入成功！")
+                QMessageBox.information(mainWindow, "模型載入成功",
+                    f"✓ 新模型已成功載入！\n\n請點擊「查找設備」→「打開設備」→「開始採集」\n以恢復相機功能。")
+                print("[模型載入] 新模型載入成功")
             else:
-                QMessageBox.warning(mainWindow, "AI 模型", "模型載入失敗！")
+                QMessageBox.warning(mainWindow, "模型載入失敗",
+                    f"✗ 無法載入模型檔案：\n{weight_path}")
+                print(f"[模型載入] 失敗: {weight_path}")
+        except Exception as e:
+            QMessageBox.critical(mainWindow, "模型載入錯誤",
+                f"✗ 載入模型時出現異常：\n{str(e)}")
+            print(f"[模型載入] 異常: {e}")
+            import traceback
+            traceback.print_exc()
 
     def update_ai_parameters():
         """更新AI檢測參數"""
@@ -696,7 +750,7 @@ if __name__ == "__main__":
 
     # 2. 建立新的 TCP 控制頁面佈局 (左右分割)
     original_widget = mainWindow.centralWidget()
-    tabs = QTabWidget()
+    ui.tabs = tabs = QTabWidget()
     tabs.addTab(original_widget, "相機控制")
 
     tcp_widget = QWidget()
@@ -710,7 +764,7 @@ if __name__ == "__main__":
     left_layout.setContentsMargins(5, 5, 5, 5)
     
     # 辨識影像顯示
-    detection_display_group = QGroupBox("模型辨識結果")
+    ui.detectionDisplayGroup = detection_display_group = QGroupBox("模型辨識結果")
     detection_display_layout = QVBoxLayout()
     
     ui.processedDisplayLabel = QLabel()
@@ -752,20 +806,22 @@ if __name__ == "__main__":
     control_layout.setSpacing(10)
 
     # === AI 檢測參數控制區 ===
-    ai_param_group = QGroupBox("AI 檢測參數設定")
+    ui.aiParamGroup = ai_param_group = QGroupBox("AI 檢測參數設定")
     ai_param_layout = QVBoxLayout()
-    
+
     # 參數輸入區 - 改為垂直排列以節省寬度
     conf_layout = QHBoxLayout()
-    conf_layout.addWidget(QLabel("信心指數:"))
+    ui.lblConfThres = QLabel("信心指數:")
+    conf_layout.addWidget(ui.lblConfThres)
     ui.edtConfThres = QLineEdit(str(ai_conf_thres))
     ui.edtConfThres.setMaximumWidth(60)
     conf_layout.addWidget(ui.edtConfThres)
     conf_layout.addStretch()
     ai_param_layout.addLayout(conf_layout)
-    
+
     imgsz_layout = QHBoxLayout()
-    imgsz_layout.addWidget(QLabel("影像大小:"))
+    ui.lblImgSize = QLabel("影像大小:")
+    imgsz_layout.addWidget(ui.lblImgSize)
     ui.edtImgSize = QLineEdit(str(ai_imgsz))
     ui.edtImgSize.setMaximumWidth(60)
     imgsz_layout.addWidget(ui.edtImgSize)
@@ -787,9 +843,9 @@ if __name__ == "__main__":
     control_layout.addWidget(ai_param_group)
 
     # === 邊界線過濾設定區塊 ===
-    boundary_group = QGroupBox("邊界線過濾設定")
+    ui.boundaryGroup = boundary_group = QGroupBox("邊界線過濾設定")
     boundary_layout = QVBoxLayout()
-    
+
     # 啟用/停用邊界線過濾
     ui.chkBoundaryFilterEnabled = QCheckBox("啟用邊界線過濾")
     ui.chkBoundaryFilterEnabled.setChecked(True)
@@ -798,7 +854,8 @@ if __name__ == "__main__":
     
     # 上邊界線設定
     top_line_layout = QHBoxLayout()
-    top_line_layout.addWidget(QLabel("上線:"))
+    ui.lblTopLine = QLabel("上線:")
+    top_line_layout.addWidget(ui.lblTopLine)
     ui.sliderTopLine = QSlider(Qt.Horizontal)
     ui.sliderTopLine.setMinimum(0)
     ui.sliderTopLine.setMaximum(100)
@@ -815,7 +872,8 @@ if __name__ == "__main__":
     
     # 下邊界線設定
     bottom_line_layout = QHBoxLayout()
-    bottom_line_layout.addWidget(QLabel("下線:"))
+    ui.lblBottomLine = QLabel("下線:")
+    bottom_line_layout.addWidget(ui.lblBottomLine)
     ui.sliderBottomLine = QSlider(Qt.Horizontal)
     ui.sliderBottomLine.setMinimum(0)
     ui.sliderBottomLine.setMaximum(100)
@@ -847,17 +905,19 @@ if __name__ == "__main__":
     control_layout.addWidget(boundary_group)
 
     # === TCP 伺服器控制區 ===
-    tcp_control_group = QGroupBox("TCP 伺服器控制")
+    ui.tcpControlGroup = tcp_control_group = QGroupBox("TCP 伺服器控制")
     tcp_control_layout = QVBoxLayout()
-    
+
     host_layout = QHBoxLayout()
-    host_layout.addWidget(QLabel("主機:"))
+    ui.lblTcpHost = QLabel("主機:")
+    host_layout.addWidget(ui.lblTcpHost)
     ui.edtTcpHost = QLineEdit("192.168.1.3")
     host_layout.addWidget(ui.edtTcpHost)
     tcp_control_layout.addLayout(host_layout)
-    
+
     port_layout = QHBoxLayout()
-    port_layout.addWidget(QLabel("埠號:"))
+    ui.lblTcpPort = QLabel("埠號:")
+    port_layout.addWidget(ui.lblTcpPort)
     ui.edtTcpPort = QLineEdit("8888")
     port_layout.addWidget(ui.edtTcpPort)
     tcp_control_layout.addLayout(port_layout)
@@ -878,18 +938,20 @@ if __name__ == "__main__":
     control_layout.addWidget(tcp_control_group)
     
     # === 共享記憶體控制區塊 (簡化版) ===
-    shared_mem_group = QGroupBox("共享記憶體")
+    ui.sharedMemGroup = shared_mem_group = QGroupBox("共享記憶體")
     shared_mem_layout = QVBoxLayout()
-    
+
     # 連接設定
     host_conn_layout = QHBoxLayout()
-    host_conn_layout.addWidget(QLabel("IP:"))
+    ui.lblShmIp = QLabel("IP:")
+    host_conn_layout.addWidget(ui.lblShmIp)
     ui.edtSharedMemHost = QLineEdit("127.0.0.1")
     host_conn_layout.addWidget(ui.edtSharedMemHost)
     shared_mem_layout.addLayout(host_conn_layout)
-    
+
     port_conn_layout = QHBoxLayout()
-    port_conn_layout.addWidget(QLabel("埠號:"))
+    ui.lblShmPort = QLabel("埠號:")
+    port_conn_layout.addWidget(ui.lblShmPort)
     ui.edtSharedMemPort = QLineEdit("9999")
     port_conn_layout.addWidget(ui.edtSharedMemPort)
     shared_mem_layout.addLayout(port_conn_layout)
@@ -922,7 +984,7 @@ if __name__ == "__main__":
     control_layout.addWidget(shared_mem_group)
     
     # === 圖片儲存設定區塊 ===
-    image_save_group = QGroupBox("圖片儲存設定")
+    ui.imageSaveGroup = image_save_group = QGroupBox("圖片儲存設定")
     image_save_layout = QVBoxLayout()
     
     # 啟用開關
@@ -969,6 +1031,115 @@ if __name__ == "__main__":
 
     tabs.addTab(tcp_widget, "TCP 控制與辨識結果")
     mainWindow.setCentralWidget(tabs)
+
+    # =======================================
+    # 多語系切換 (中文 / English)
+    # =======================================
+    # 各介面元件的中英對照表。鍵為元件，值為 (中文, 英文)。
+    # 註：狀態列與動態文字標籤 (lblTcpStatus、lblSavePath 等) 會在執行期
+    #     依狀態更新，為避免覆蓋執行期內容，不納入靜態切換。
+    UI_TRANSLATIONS = {
+        # 視窗標題與分頁
+        "window_title":            ("工業相機 AI 檢測應用 V1.5.3", "Industrial Camera AI Detection App V1.5.3"),
+        "tab_camera":              ("相機控制", "Camera Control"),
+        "tab_tcp":                 ("TCP 控制與辨識結果", "TCP Control & Detection"),
+        # 相機控制頁 (PyUICBasicDemo)
+        "groupInit":               ("初始化,(500GCSS)169.254.93.23", "Init,(500GCSS)169.254.93.23"),
+        "bnEnum":                  ("查找設備", "Find Devices"),
+        "bnOpen":                  ("打開設備", "Open Device"),
+        "bnClose":                 ("關閉設備", "Close Device"),
+        "bnLoadModel":             ("載入模型", "Load Model"),
+        "groupGrab":               ("採集", "Acquisition"),
+        "radioContinueMode":       ("連續模式", "Continuous Mode"),
+        "radioTriggerMode":        ("觸發模式", "Trigger Mode"),
+        "bnStart":                 ("開始採集", "Start Grabbing"),
+        "bnStop":                  ("停止採集", "Stop Grabbing"),
+        "bnSoftwareTrigger":       ("軟觸發一次", "Software Trigger"),
+        "bnSaveImage":             ("保存影像", "Save Image"),
+        "groupParam":              ("參數", "Parameters"),
+        "label_4":                 ("曝光", "Exposure"),
+        "label_5":                 ("增益", "Gain"),
+        "label_6":                 ("幀率", "Frame Rate"),
+        "bnGetParam":              ("獲取參數", "Get Param"),
+        "bnSetParam":              ("設定參數", "Set Param"),
+        # TCP 頁 - 辨識結果區
+        "detectionDisplayGroup":   ("模型辨識結果", "Model Detection Result"),
+        # TCP 頁 - AI 參數
+        "aiParamGroup":            ("AI 檢測參數設定", "AI Detection Parameters"),
+        "lblConfThres":            ("信心指數:", "Confidence:"),
+        "lblImgSize":              ("影像大小:", "Image Size:"),
+        "bnUpdateAIParams":        ("更新", "Update"),
+        "bnResetAIParams":         ("重設", "Reset"),
+        # TCP 頁 - 邊界線
+        "boundaryGroup":           ("邊界線過濾設定", "Boundary Line Filter"),
+        "chkBoundaryFilterEnabled":("啟用邊界線過濾", "Enable Boundary Filter"),
+        "lblTopLine":              ("上線:", "Top:"),
+        "lblBottomLine":           ("下線:", "Bottom:"),
+        "bnApplyBoundaryLines":    ("套用", "Apply"),
+        "bnResetBoundaryLines":    ("重設", "Reset"),
+        # TCP 頁 - TCP 伺服器
+        "tcpControlGroup":         ("TCP 伺服器控制", "TCP Server Control"),
+        "lblTcpHost":              ("主機:", "Host:"),
+        "lblTcpPort":              ("埠號:", "Port:"),
+        "bnStartTCP":              ("啟動", "Start"),
+        "bnStopTCP":               ("停止", "Stop"),
+        # TCP 頁 - 共享記憶體
+        "sharedMemGroup":          ("共享記憶體", "Shared Memory"),
+        "lblShmIp":                ("IP:", "IP:"),
+        "lblShmPort":              ("埠號:", "Port:"),
+        "bnStartSharedMem":        ("啟動", "Start"),
+        "bnStopSharedMem":         ("停止", "Stop"),
+        "bnManualShare":           ("手動分享", "Manual Share"),
+        "chkAutoShare":            ("自動分享", "Auto Share"),
+        # TCP 頁 - 圖片儲存
+        "imageSaveGroup":          ("圖片儲存設定", "Image Save Settings"),
+        "chkImageSaveEnabled":     ("啟用圖片儲存", "Enable Image Save"),
+        "bnSelectSavePath":        ("選擇路徑", "Select Path"),
+    }
+
+    # 設定文字時要呼叫的方法 (QGroupBox 用 setTitle，其餘用 setText)
+    def _set_widget_text(widget, text):
+        if hasattr(widget, "setTitle") and isinstance(widget, QGroupBox):
+            widget.setTitle(text)
+        else:
+            widget.setText(text)
+
+    # 目前語系: 0 = 中文, 1 = 英文
+    ui.current_lang = 0
+
+    def apply_language(lang_index):
+        """套用語系到所有靜態介面元件。lang_index: 0=中文, 1=英文"""
+        ui.current_lang = lang_index
+        # 視窗標題
+        mainWindow.setWindowTitle(UI_TRANSLATIONS["window_title"][lang_index])
+        # 分頁標題
+        tabs.setTabText(0, UI_TRANSLATIONS["tab_camera"][lang_index])
+        tabs.setTabText(1, UI_TRANSLATIONS["tab_tcp"][lang_index])
+        # 其餘元件 (依屬性名稱對應)
+        skip_keys = {"window_title", "tab_camera", "tab_tcp"}
+        for key, texts in UI_TRANSLATIONS.items():
+            if key in skip_keys:
+                continue
+            widget = getattr(ui, key, None)
+            if widget is not None:
+                _set_widget_text(widget, texts[lang_index])
+        # 更新切換按鈕文字 (顯示「下一個」可切換的語言)
+        ui.bnLangToggle.setText("🌐 中文" if lang_index == 1 else "🌐 EN")
+
+    def toggle_language():
+        """在中文與英文之間切換所有頁面"""
+        apply_language(1 - ui.current_lang)
+
+    # 語言切換 icon 按鈕 (置於分頁右上角)
+    ui.bnLangToggle = QPushButton("🌐 EN")
+    ui.bnLangToggle.setToolTip("切換語言 / Switch Language")
+    ui.bnLangToggle.setCursor(Qt.PointingHandCursor)
+    ui.bnLangToggle.setFixedHeight(28)
+    ui.bnLangToggle.setStyleSheet(
+        "QPushButton { padding: 2px 10px; font-weight: bold; }"
+    )
+    ui.bnLangToggle.clicked.connect(toggle_language)
+    tabs.setCornerWidget(ui.bnLangToggle, Qt.TopRightCorner)
 
 
     # --- 連接按鈕事件 ---
