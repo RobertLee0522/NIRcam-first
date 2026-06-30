@@ -83,7 +83,9 @@ class IntegratedTriggerSystem:
         # 1. YOLO 偵測
         if self.yolo_model is not None:
             try:
-                detections = self.yolo_model(frame, verbose=False)
+                import torch
+                device_arg = 0 if torch.cuda.is_available() else None
+                detections = self.yolo_model(frame, verbose=False, device=device_arg)
                 result['detections'] = detections
             except Exception as e:
                 print(f"[IntegratedSystem] YOLO detection error: {e}")
@@ -402,6 +404,31 @@ def main():
             
             yolo_model = YOLO(model_path)
             print(f"YOLO model loaded: {model_path}")
+            
+            import torch
+            # Auto-move model to GPU if CUDA is available
+            if torch.cuda.is_available():
+                try:
+                    yolo_model.to('cuda')
+                except Exception as e:
+                    print(f"[WARNING] Failed to move YOLO model to GPU: {e}")
+                    
+            device_str = "CPU"
+            try:
+                if hasattr(yolo_model, 'device') and yolo_model.device is not None:
+                    device_str = str(yolo_model.device)
+                elif hasattr(yolo_model, 'model') and hasattr(yolo_model.model, 'parameters'):
+                    device_str = str(next(yolo_model.model.parameters()).device)
+            except Exception:
+                pass
+            print(f"[INFO] YOLO running on device: {device_str.upper()}")
+            if "cuda" in device_str.lower():
+                try:
+                    print(f"[INFO] GPU acceleration is active: {torch.cuda.get_device_name(device_str)}")
+                except Exception:
+                    pass
+            else:
+                print(f"[INFO] Running on CPU (no GPU acceleration)")
             
             # 啟動 TCP 伺服器
             print("Starting TCP server...")

@@ -365,6 +365,10 @@ class CameraOperation:
             if ret != 0:
                 return ret
             print("stop grabbing successfully!")
+            
+            # 列印統計結果
+            self.print_inference_summary()
+            
             self.b_start_grabbing = False
             self.b_exit = True
             return MV_OK
@@ -378,6 +382,10 @@ class CameraOperation:
             if self.b_thread_closed:
                 Stop_thread(self.h_thread_handle)
                 self.b_thread_closed = False
+                
+            # 列印統計結果
+            self.print_inference_summary()
+            
             ret = self.obj_cam.MV_CC_CloseDevice()
             if ret != 0:
                 return ret
@@ -389,6 +397,33 @@ class CameraOperation:
         self.b_exit = True
         print("close device successfully!")
         return MV_OK
+
+    def print_inference_summary(self):
+        """列印 AI 推理的統計摘要數據"""
+        try:
+            if hasattr(self, 'inference_stats') and self.inference_stats:
+                total_frames = len(self.inference_stats)
+                avg_preprocess = sum(d['preprocess'] for d in self.inference_stats) / total_frames
+                avg_inference = sum(d['inference'] for d in self.inference_stats) / total_frames
+                avg_postprocess = sum(d['postprocess'] for d in self.inference_stats) / total_frames
+                avg_latency = sum(d['total_latency'] for d in self.inference_stats) / total_frames
+                avg_fps = 1000.0 / avg_latency if avg_latency > 0 else 0.0
+
+                print("\n" + "=" * 60)
+                print("           YOLO INFERENCE SUMMARY STATISTICS")
+                print("=" * 60)
+                print(f"Total Frames Processed : {total_frames}")
+                print(f"Average Preprocess     : {avg_preprocess:.2f} ms")
+                print(f"Average Inference      : {avg_inference:.2f} ms")
+                print(f"Average Postprocess    : {avg_postprocess:.2f} ms")
+                print(f"Average Total Latency  : {avg_latency:.2f} ms")
+                print(f"Average System FPS     : {avg_fps:.2f}")
+                print("=" * 60 + "\n")
+                
+                # 清空統計，避免重複計算
+                self.inference_stats = []
+        except Exception as e:
+            print(f"Error printing summary statistics: {e}")
 
     def Set_trigger_mode(self, is_trigger_mode, source="Line0"):
         """設置觸發模式"""
@@ -567,6 +602,7 @@ class CameraOperation:
         3. 共享記憶體自動發送
         4. 信號發送（更新UI）
         """
+        self.inference_stats = []
         stFrameInfo = MV_FRAME_OUT_INFO_EX()
     
         # 獲取 Payload 大小
@@ -727,7 +763,26 @@ class CameraOperation:
                                     print(f"Error getting AI parameters, using defaults: {e}")
                             
                             # 執行 AI 辨識
+                            ai_start_time = time.time()
                             results = detect_objects(ai_model, image_rgb_processed, conf_thres=conf_thres, imgsz=imgsz)
+                            ai_total_time = (time.time() - ai_start_time) * 1000.0
+                            
+                            # 紀錄偵測效能統計資訊
+                            if results is not None and len(results) > 0 and hasattr(results[0], 'speed'):
+                                try:
+                                    preprocess_time = results[0].speed.get('preprocess', 0.0)
+                                    inference_time = results[0].speed.get('inference', 0.0)
+                                    postprocess_time = results[0].speed.get('postprocess', 0.0)
+                                    if not hasattr(self, 'inference_stats') or self.inference_stats is None:
+                                        self.inference_stats = []
+                                    self.inference_stats.append({
+                                        'preprocess': preprocess_time,
+                                        'inference': inference_time,
+                                        'postprocess': postprocess_time,
+                                        'total_latency': ai_total_time
+                                    })
+                                except Exception as e:
+                                    print(f"Error recording inference stats: {e}")
                             
                             # ========================================
                             # Two-Band Filter 觸發系統處理
