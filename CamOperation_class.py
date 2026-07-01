@@ -403,24 +403,55 @@ class CameraOperation:
         try:
             if hasattr(self, 'inference_stats') and self.inference_stats:
                 total_frames = len(self.inference_stats)
-                avg_preprocess = sum(d['preprocess'] for d in self.inference_stats) / total_frames
-                avg_inference = sum(d['inference'] for d in self.inference_stats) / total_frames
-                avg_postprocess = sum(d['postprocess'] for d in self.inference_stats) / total_frames
-                avg_latency = sum(d['total_latency'] for d in self.inference_stats) / total_frames
-                avg_fps = 1000.0 / avg_latency if avg_latency > 0 else 0.0
+                avg_preprocess  = sum(d['preprocess']      for d in self.inference_stats) / total_frames
+                avg_inference   = sum(d['inference']       for d in self.inference_stats) / total_frames
+                avg_postprocess = sum(d['postprocess']     for d in self.inference_stats) / total_frames
+                avg_latency     = sum(d['total_latency']   for d in self.inference_stats) / total_frames
+                avg_fps         = 1000.0 / avg_latency if avg_latency > 0 else 0.0
+
+                # GPU memory stats
+                gpu_samples = [d['gpu_allocated_mb'] for d in self.inference_stats if d.get('gpu_allocated_mb', 0) > 0]
+                avg_gpu_mb  = sum(gpu_samples) / len(gpu_samples) if gpu_samples else 0.0
+                peak_gpu_mb = 0.0
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        peak_gpu_mb = torch.cuda.max_memory_allocated() / 1024 ** 2
+                except Exception:
+                    pass
+
+                # Model info
+                model_path = "N/A"
+                model_task = "N/A"
+                try:
+                    if ai_model is not None:
+                        model_path = str(getattr(ai_model, 'ckpt_path', None) or
+                                         getattr(ai_model, 'model_name', 'Unknown'))
+                        model_task = str(getattr(ai_model, 'task', 'unknown'))
+                except Exception:
+                    pass
 
                 print("\n" + "=" * 60)
-                print("           YOLO INFERENCE SUMMARY STATISTICS")
+                print("        YOLO INFERENCE SUMMARY STATISTICS")
                 print("=" * 60)
+                print(f"Model Path             : {model_path}")
+                print(f"Task                   : {model_task}")
+                print("-" * 60)
                 print(f"Total Frames Processed : {total_frames}")
                 print(f"Average Preprocess     : {avg_preprocess:.2f} ms")
                 print(f"Average Inference      : {avg_inference:.2f} ms")
                 print(f"Average Postprocess    : {avg_postprocess:.2f} ms")
                 print(f"Average Total Latency  : {avg_latency:.2f} ms")
                 print(f"Average System FPS     : {avg_fps:.2f}")
+                print("-" * 60)
+                if avg_gpu_mb > 0:
+                    print(f"Avg GPU Memory (alloc) : {avg_gpu_mb:.1f} MB")
+                    print(f"Peak GPU Memory        : {peak_gpu_mb:.1f} MB")
+                else:
+                    print(f"GPU Memory             : N/A (CPU mode or no CUDA)")
                 print("=" * 60 + "\n")
-                
-                # 清空統計，避免重複計算
+
+                # Clear stats to avoid double-counting on next session
                 self.inference_stats = []
         except Exception as e:
             print(f"Error printing summary statistics: {e}")
@@ -603,6 +634,15 @@ class CameraOperation:
         4. 信號發送（更新UI）
         """
         self.inference_stats = []
+
+        # Reset GPU peak memory counter for a clean per-session measurement
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats()
+        except Exception:
+            pass
+
         stFrameInfo = MV_FRAME_OUT_INFO_EX()
     
         # 獲取 Payload 大小
@@ -775,11 +815,22 @@ class CameraOperation:
                                     postprocess_time = results[0].speed.get('postprocess', 0.0)
                                     if not hasattr(self, 'inference_stats') or self.inference_stats is None:
                                         self.inference_stats = []
+
+                                    # GPU memory snapshot after inference
+                                    gpu_allocated_mb = 0.0
+                                    try:
+                                        import torch
+                                        if torch.cuda.is_available():
+                                            gpu_allocated_mb = torch.cuda.memory_allocated() / 1024 ** 2
+                                    except Exception:
+                                        pass
+
                                     self.inference_stats.append({
                                         'preprocess': preprocess_time,
                                         'inference': inference_time,
                                         'postprocess': postprocess_time,
-                                        'total_latency': ai_total_time
+                                        'total_latency': ai_total_time,
+                                        'gpu_allocated_mb': gpu_allocated_mb,
                                     })
                                 except Exception as e:
                                     print(f"Error recording inference stats: {e}")
