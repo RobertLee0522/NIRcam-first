@@ -247,6 +247,58 @@ def Color_numpy(data, nWidth, nHeight):
     numArray[:, :, 1] = data_g_arr
     numArray[:, :, 2] = data_b_arr
     return numArray
+
+def Frame_to_rgb(data, nWidth, nHeight, enGvspPixelType):
+    """Convert one camera frame buffer to an RGB uint8 image."""
+    pixel_count = int(nWidth * nHeight)
+
+    if enGvspPixelType == PixelType_Gvsp_RGB8_Packed:
+        return np.frombuffer(data, count=pixel_count * 3, dtype=np.uint8).reshape(
+            nHeight, nWidth, 3
+        ).copy()
+
+    if enGvspPixelType == PixelType_Gvsp_BGR8_Packed:
+        image_bgr = np.frombuffer(data, count=pixel_count * 3, dtype=np.uint8).reshape(
+            nHeight, nWidth, 3
+        )
+        return cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+
+    if enGvspPixelType == PixelType_Gvsp_Mono8:
+        raw_image = np.frombuffer(data, count=pixel_count, dtype=np.uint8).reshape(
+            nHeight, nWidth
+        )
+        return cv2.cvtColor(raw_image, cv2.COLOR_GRAY2RGB)
+
+    if enGvspPixelType == PixelType_Gvsp_BayerRG8:
+        raw_image = np.frombuffer(data, count=pixel_count, dtype=np.uint8).reshape(
+            nHeight, nWidth
+        )
+        return cv2.cvtColor(raw_image, cv2.COLOR_BAYER_BG2RGB)
+
+    if enGvspPixelType == PixelType_Gvsp_BayerGR8:
+        raw_image = np.frombuffer(data, count=pixel_count, dtype=np.uint8).reshape(
+            nHeight, nWidth
+        )
+        return cv2.cvtColor(raw_image, cv2.COLOR_BAYER_GB2RGB)
+
+    if enGvspPixelType == PixelType_Gvsp_BayerGB8:
+        raw_image = np.frombuffer(data, count=pixel_count, dtype=np.uint8).reshape(
+            nHeight, nWidth
+        )
+        return cv2.cvtColor(raw_image, cv2.COLOR_BAYER_GR2RGB)
+
+    if enGvspPixelType == PixelType_Gvsp_BayerBG8:
+        raw_image = np.frombuffer(data, count=pixel_count, dtype=np.uint8).reshape(
+            nHeight, nWidth
+        )
+        return cv2.cvtColor(raw_image, cv2.COLOR_BAYER_RG2RGB)
+
+    if Is_mono_data(enGvspPixelType):
+        mono_array = Mono_numpy(data, nWidth, nHeight)
+        return cv2.cvtColor(mono_array.squeeze(), cv2.COLOR_GRAY2RGB)
+
+    raise ValueError(f"Unsupported pixel format: {enGvspPixelType} (0x{enGvspPixelType:08X})")
+
 def set_shared_memory_sender(sender):
     """設置共享記憶體發送器"""
     global shared_memory_sender
@@ -701,6 +753,18 @@ class CameraOperation:
                     # 第一步：影像格式轉換（從 Bayer/Mono 轉為 RGB）
                     # ========================================
                     try:
+                        if self.st_frame_info.enPixelType in (
+                            PixelType_Gvsp_RGB8_Packed,
+                            PixelType_Gvsp_BGR8_Packed
+                        ):
+                            image_rgb = Frame_to_rgb(
+                                self.buf_save_image,
+                                self.st_frame_info.nWidth,
+                                self.st_frame_info.nHeight,
+                                self.st_frame_info.enPixelType
+                            )
+                            raise StopIteration
+
                         raw_image = np.asarray(self.buf_grab_image).reshape(
                             (self.st_frame_info.nHeight, self.st_frame_info.nWidth)
                         )
@@ -738,6 +802,8 @@ class CameraOperation:
                             print(f"Unsupported pixel format: {self.st_frame_info.enPixelType}")
                             continue
                         
+                    except StopIteration:
+                        pass
                     except Exception as e:
                         print(f"Image conversion error: {e}")
                         continue

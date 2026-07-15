@@ -20,7 +20,8 @@ from CamOperation_class import (
     set_boundary_line_positions,
     get_boundary_line_positions,
     set_boundary_filter_enabled,
-    is_boundary_filter_enabled
+    is_boundary_filter_enabled,
+    Frame_to_rgb
 )
 
 # --- 跨執行緒通訊的訊號發射器 ---
@@ -524,6 +525,21 @@ if __name__ == "__main__":
             if st_info is None:
                 raise Exception("幀信息為空")
 
+            if st_info.enPixelType in (
+                PixelType_Gvsp_RGB8_Packed,
+                PixelType_Gvsp_BGR8_Packed
+            ):
+                frame_data = bytes(obj_cam_operation.buf_save_image[:st_info.nFrameLen])
+                obj_cam_operation.buf_lock.release()
+                image_rgb = Frame_to_rgb(
+                    frame_data,
+                    st_info.nWidth,
+                    st_info.nHeight,
+                    st_info.enPixelType
+                )
+                image_bgr = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2BGR)
+                raise StopIteration
+
             raw_data = np.ctypeslib.as_array(
                 obj_cam_operation.buf_save_image,
                 shape=(st_info.nHeight, st_info.nWidth)
@@ -544,6 +560,8 @@ if __name__ == "__main__":
             else:
                 raise Exception(f"不支援的像素格式: {st_info.enPixelType}")
 
+        except StopIteration:
+            pass
         except Exception as e:
             if obj_cam_operation.buf_lock.locked():
                 obj_cam_operation.buf_lock.release()
