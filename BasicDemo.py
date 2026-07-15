@@ -307,6 +307,16 @@ if __name__ == "__main__":
 
     def get_ai_parameters():
         """供其他模組使用的函數，回傳目前的AI參數"""
+        global ai_conf_thres, ai_imgsz
+        try:
+            conf_value = float(ui.edtConfThres.text())
+            imgsz_value = int(ui.edtImgSize.text())
+            if 0.0 <= conf_value <= 1.0 and imgsz_value > 0 and imgsz_value % 32 == 0:
+                ai_conf_thres = conf_value
+                ai_imgsz = imgsz_value
+                update_ai_param_display()
+        except Exception as e:
+            print(f"[AI Params] Failed to sync from UI, using current values: {e}")
         return ai_conf_thres, ai_imgsz
 
     def start_tcp_server_func():
@@ -600,6 +610,15 @@ if __name__ == "__main__":
 
     def start_grabbing():
         global obj_cam_operation, isGrabbing, signals
+        get_ai_parameters()
+        try:
+            top_percent = int(ui.edtTopLinePercent.text())
+            bottom_percent = int(ui.edtBottomLinePercent.text())
+            if 0 <= top_percent < bottom_percent <= 100:
+                set_boundary_line_positions(top_percent / 100.0, bottom_percent / 100.0)
+        except Exception as e:
+            print(f"[Boundary Params] Failed to sync from UI, using current values: {e}")
+        set_param()
         ret = obj_cam_operation.Start_grabbing(signals)
         if ret != 0:
             strError = "Start grabbing failed ret:" + ToHexStr(ret)
